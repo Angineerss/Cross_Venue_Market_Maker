@@ -1,0 +1,76 @@
+# Cross-Venue Optimal Execution Configuration
+
+symbol:
+  binance: "BTCUSDT"
+  hyperliquid: "BTC"
+
+execution:
+  target_qty: 1.0          # 목표 집행 수량 (BTC) — plumbing default; use smoke --qty for impact
+  horizon_sec: 300         # 집행 시간 T (초)
+  tick_interval_ms: 100    # Binance depth tick
+  hl_block_avg_ms: 200     # Hyperliquid 평균 블록 간격
+  side: "SELL"             # research default (block adverse selection on bids)
+
+fees:
+  binance_taker_bps: 10.0
+  hyperliquid_taker_bps: 3.5
+
+simulator:
+  binance_latency_ms: 50
+  hl_latency_ms: 200          # ~block
+  depletion_half_life_ms: 2000
+  binance_half_spread_bps: 0.5
+  binance_top_depth_btc: 5.0  # synthetic BN book top-of-book depth
+  max_levels: 20
+
+almgren_chriss:
+  risk_aversion: 0.1       # λ (위험 회피 계수)
+  permanent_impact: 0.0001 # γ (영구 충격)
+  temporary_impact: 0.0005 # η (일시 충격)
+  volatility: 0.02         # σ (변동성, 연율화)
+
+rl:
+  state_dim: 32
+  action_dim: 2            # [binance_residual, hyperliquid_residual]
+  residual_bound: 0.15     # AC 대비 ±15% 미세조정
+  learning_rate: 3.0e-4
+  gamma: 0.99
+  total_timesteps: 500_000
+
+alpha:
+  lookback_bars: 60
+  horizon_bars: 5          # 5-tick ahead direction
+  train_test_split: 0.8
+  xgb_params:
+    max_depth: 6
+    n_estimators: 300
+    learning_rate: 0.05
+    subsample: 0.8
+
+paths:
+  data_dir: "data"
+  models_dir: "models"
+  logs_dir: "logs"
+
+# Plan A: self-recording (budget=0). Run for 2–4 weeks.
+# Hypothesis: block-level latency mismatch (not ms-level cancel).
+recording:
+  binance_depth_mode: "full"       # full=@depth@100ms + REST sync; partial20=smoke only
+  binance_snapshot_limit: 1000     # REST depth limit for local book rebuild
+  depth_levels_for_features: 20    # aligned feature depth (top-N levels)
+  aligned_flush_rows: 1000         # stream flush cadence
+  status_every_sec: 60
+
+# Free historical path (no continuous recording):
+#   Binance aggTrades (data.binance.vision) + HL L2 (hyperliquid-archive S3)
+#   python download_history.py --start YYYY-MM-DD --end YYYY-MM-DD
+historical:
+  binance_market: "futures_um"   # futures_um | spot  (HL perp와 맞추려면 futures_um)
+  large_trade_btc: 5.0           # 블록 이벤트 스터디 대형 체결 임계값
+  depth_levels: 20
+
+testnet:
+  hl_auto_fund_perp: false      # true면 spot USDC → perp 자동 이체
+  hl_min_perp_usdc: 100.0       # perp 최소 잔고 (이체 트리거)
+  hl_fund_amount_usdc: 200.0    # 자동 이체 시 spot→perp 금액
+  default_order_qty: 0.001      # testnet 기본 주문 수량 (BTC)
