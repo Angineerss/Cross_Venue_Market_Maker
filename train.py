@@ -29,7 +29,7 @@ from src.execution import CrossVenueExecutionEnv
 from src.execution.fill_simulator import VenueFees
 
 
-def _env_kwargs(config: dict, df: pd.DataFrame, alpha_signals=None) -> dict:
+def _env_kwargs(config: dict, df: pd.DataFrame, alpha_signals=None, residual_bound=None) -> dict:
     exec_cfg = config["execution"]
     rl_cfg = config["rl"]
     fees_cfg = config.get("fees", {})
@@ -38,7 +38,7 @@ def _env_kwargs(config: dict, df: pd.DataFrame, alpha_signals=None) -> dict:
         "total_qty": exec_cfg["target_qty"],
         "horizon_sec": exec_cfg["horizon_sec"],
         "tick_interval_ms": exec_cfg["tick_interval_ms"],
-        "residual_bound": rl_cfg["residual_bound"],
+        "residual_bound": residual_bound if residual_bound is not None else rl_cfg["residual_bound"],
         "obs_dim": rl_cfg["state_dim"],
         "ac_params": config["almgren_chriss"],
         "alpha_signals": alpha_signals,
@@ -124,24 +124,52 @@ def train_rl(
         logger.info("Alpha signals injected into RL environment")
 
     rl_cfg = config["rl"]
+    base_bound = rl_cfg["residual_bound"]
 
-    def make_env():
-        return CrossVenueExecutionEnv(**_env_kwargs(config, df, alpha_signals))
+    def make_env(bound):
+        return lambda: CrossVenueExecutionEnv(
+            **_env_kwargs(config, df, alpha_signals, residual_bound=bound)
+        )
 
-    env = DummyVecEnv([make_env])
+    curr = rl_cfg.get("curriculum", {})
+    use_curriculum = bool(curr.get("enabled", False)) and total_timesteps is None
+    models_dir = ROOT / config["paths"]["models_dir"]
+    model_path = models_dir / "rl_ppo_execution"
+
+    # tensorboard is optional — only enable logging if it's installed
+    tb_log = None
+    try:
+        import tensorboard  # noqa: F401
+
+        tb_log = str(ROOT / config["paths"]["logs_dir"] / "tensorboard")
+    except ImportError:
+        logger.info("tensorboard not installed — skipping TB logging")
+
+    env = DummyVecEnv([make_env(base_bound)])
     model = PPO(
         "MlpPolicy",
         env,
         learning_rate=rl_cfg["learning_rate"],
         gamma=rl_cfg["gamma"],
         verbose=1,
-        tensorboard_log=str(ROOT / config["paths"]["logs_dir"] / "tensorboard"),
+        tensorboard_log=tb_log,
     )
 
-    steps = total_timesteps or rl_cfg["total_timesteps"]
-    model.learn(total_timesteps=steps)
-    models_dir = ROOT / config["paths"]["models_dir"]
-    model_path = models_dir / "rl_ppo_execution"
+    if use_curriculum:
+        # Curriculum Learning + Relative Deviation Mapping:
+        # widen the residual (deviation from AC) stage by stage, reusing weights.
+        stages = curr.get("stages", [0.25, 0.5, 0.75, 1.0])
+        per_stage = int(curr.get("timesteps_per_stage", 125_000))
+        for i, scale in enumerate(stages, 1):
+            bound = base_bound * float(scale)
+            logger.info(f"=== Curriculum Stage {i}/{len(stages)} | residual_bound={bound:.4f} ===")
+            model.set_env(DummyVecEnv([make_env(bound)]))
+            model.learn(total_timesteps=per_stage, reset_num_timesteps=(i == 1))
+            model.save(str(models_dir / f"rl_ppo_stage{i}"))
+    else:
+        steps = total_timesteps or rl_cfg["total_timesteps"]
+        model.learn(total_timesteps=steps)
+
     model.save(str(model_path))
     logger.info(f"RL model saved: {model_path}.zip")
     return str(model_path)

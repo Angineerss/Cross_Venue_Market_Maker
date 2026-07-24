@@ -14,14 +14,29 @@ execution:
 fees:
   binance_taker_bps: 10.0
   hyperliquid_taker_bps: 3.5
+  # Perp funding + venue basis matter for block routing. Binance BTCUSDT (futures_um)
+  # and Hyperliquid BTC-perp are DIFFERENT instruments (USDT vs USDC settle, own basis).
+  hl_funding_bps_per_slice: 0.0   # set from realised funding when calibrating
+  usdt_usdc_basis_bps: 0.0        # +ve => HL(USDC) proceeds worth less vs BN(USDT)
 
 simulator:
+  # latency is stochastic (lognormal); static means no adverse selection.
   binance_latency_ms: 50
   hl_latency_ms: 200          # ~block
+  binance_latency_sigma: 0.4  # lognormal sigma for latency jitter
+  hl_latency_sigma: 0.3
   depletion_half_life_ms: 2000
   binance_half_spread_bps: 0.5
   binance_top_depth_btc: 5.0  # synthetic BN book top-of-book depth
   max_levels: 20
+  # Non-linear temporary impact:  impact_bps = half_spread + coef * participation^exp
+  impact_coef: 8.0
+  impact_exponent: 0.6        # < 1 => concave power-law (order-book reality)
+  # Cross-venue adverse selection on the HL side after a large same-side CEX print.
+  # Calibrate adverse_depletion_coef from block_study summary (adverse_depletion_coef_hint).
+  adverse_depletion_coef: 0.4
+  adverse_max_depletion: 0.8
+  adverse_window_ms: 1000
 
 almgren_chriss:
   risk_aversion: 0.1       # λ (위험 회피 계수)
@@ -31,11 +46,18 @@ almgren_chriss:
 
 rl:
   state_dim: 32
-  action_dim: 2            # [binance_residual, hyperliquid_residual]
-  residual_bound: 0.15     # AC 대비 ±15% 미세조정
+  action_dim: 2            # [speed_residual, venue_routing_tilt] — residual on the AC anchor
+  residual_bound: 0.15     # AC 대비 최대 ±15% 미세조정 (Stage 4 최대폭)
   learning_rate: 3.0e-4
   gamma: 0.99
   total_timesteps: 500_000
+  # Curriculum Learning + Relative Deviation Mapping:
+  # stage k trains with residual_bound * stages[k], so exploration widens
+  # Stage1→Stage4 while always anchored to the AC open-loop baseline.
+  curriculum:
+    enabled: true
+    stages: [0.25, 0.5, 0.75, 1.0]
+    timesteps_per_stage: 125_000
 
 alpha:
   lookback_bars: 60
