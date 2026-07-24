@@ -90,6 +90,7 @@ class CrossVenueSystem:
             side=side,
             rl_model=self.rl_model,
             paper_trading=paper_trading,
+            residual_bound=config["rl"]["residual_bound"],
         )
 
         self._latest_state: AlignedMarketState | None = None
@@ -171,9 +172,14 @@ class CrossVenueSystem:
             await self.execution_manager.close()
 
     async def run_backtest(self) -> dict:
-        """Offline backtest using saved market data."""
+        """Offline backtest using saved market data (processed = real recorded/merged)."""
         from train import evaluate_rl
-        data_path = ROOT / self.config["paths"]["data_dir"] / "synthetic" / "market_states.parquet"
+        data_path = ROOT / self.config["paths"]["data_dir"] / "processed" / "market_states.parquet"
+        if not data_path.exists():
+            raise SystemExit(
+                f"Backtest dataset not found: {data_path}\n"
+                "Build it via download_history.py or create_dataset.py, or use backtest.py --data."
+            )
         model_path = str(ROOT / self.config["paths"]["models_dir"] / "rl_ppo_execution")
         return evaluate_rl(self.config, data_path, model_path)
 
