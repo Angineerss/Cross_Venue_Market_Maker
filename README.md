@@ -132,7 +132,7 @@ record (raw + aligned)  또는  download_history (무료 과거 데이터)
 | `create_dataset.py --mode synthetic` | 테스트 전용 난수 데이터 |
 | `train.py` | Alpha + RL (실데이터 필수) |
 | `backtest.py` | AC vs AC+RL |
-| `testnet_order.py` | Testnet 주문 검증 |
+| `testnet_order.py` | Testnet BUY/SELL 주문 검증 (`--place --side SELL`) |
 | `main.py` | Paper / Live |
 
 ## Hyperliquid 지갑
