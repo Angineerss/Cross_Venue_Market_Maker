@@ -1,9 +1,12 @@
 """
 testnet_order.py — Testnet account check, funding, and order placement.
 
-    python testnet_order.py              # account balance check
-    python testnet_order.py --fund       # spot USDC → perp transfer
-    python testnet_order.py --place      # place test orders
+    python testnet_order.py                         # account balance check
+    python testnet_order.py --fund                  # spot USDC → perp transfer
+    python testnet_order.py --place                 # BUY test orders (default)
+    python testnet_order.py --place --side SELL     # SELL test orders
+    python testnet_order.py --place --sell          # same as --side SELL
+    python testnet_order.py --place --side SELL --close  # HL: close position (reduce-only)
 """
 
 from __future__ import annotations
@@ -87,20 +90,26 @@ async def check_accounts() -> dict:
     return results
 
 
-async def place_test_orders(bn_qty: float = 0.001, hl_qty: float = 0.001) -> dict:
+async def place_test_orders(
+    bn_qty: float = 0.001,
+    hl_qty: float = 0.001,
+    side: Side = Side.BUY,
+    close: bool = False,
+) -> dict:
     if os.getenv("BINANCE_TESTNET", "true").lower() != "true" or os.getenv("HYPERLIQUID_TESTNET", "true").lower() != "true":
         logger.error("SAFETY: Both BINANCE_TESTNET and HYPERLIQUID_TESTNET must be true")
         return {"error": "testnet flags must be true"}
 
-    results: dict = {}
+    results: dict = {"side": side.value, "close": close}
 
     bn = BinanceOMS(testnet=True)
     if bn.is_configured:
-        logger.info(f"Binance testnet: MARKET BUY {bn_qty} BTCUSDT")
+        logger.info(f"Binance testnet: MARKET {side.value} {bn_qty} BTCUSDT")
         try:
-            order = await bn.place_market_order("BTCUSDT", Side.BUY, bn_qty)
+            order = await bn.place_market_order("BTCUSDT", side, bn_qty)
             fill = bn.parse_fill(order)
             results["binance_order"] = {
+                "side": side.value,
                 "order_id": order.get("orderId"),
                 "status": order.get("status"),
                 "executed_qty": order.get("executedQty"),
@@ -117,9 +126,13 @@ async def place_test_orders(bn_qty: float = 0.001, hl_qty: float = 0.001) -> dic
 
     hl = HyperliquidOMS(testnet=True)
     if hl.is_configured:
-        logger.info(f"Hyperliquid testnet: MARKET BUY {hl_qty} BTC")
+        action = "CLOSE" if close else f"MARKET {side.value}"
+        logger.info(f"Hyperliquid testnet: {action} {hl_qty} BTC")
         try:
-            order = await hl.place_market_order("BTC", Side.BUY, hl_qty)
+            if close:
+                order = await hl.close_position("BTC", hl_qty)
+            else:
+                order = await hl.place_market_order("BTC", side, hl_qty)
             results["hyperliquid_order"] = redact_dict(order)
             logger.info("Hyperliquid order OK")
         except Exception as e:
@@ -190,9 +203,12 @@ async def main_async(args: argparse.Namespace) -> None:
         if not env_check["binance_testnet"] or not env_check["hl_testnet"]:
             logger.error("Refusing to place orders — testnet flags must be true")
             return
-        logger.info("=== Placing testnet orders ===")
+        side = Side.SELL if args.sell else Side.parse(args.side)
+        logger.info(f"=== Placing testnet {side.value} orders ===")
         qty = args.hl_qty or config.get("testnet", {}).get("default_order_qty", 0.001)
-        results["orders"] = await place_test_orders(args.bn_qty, qty)
+        results["orders"] = await place_test_orders(
+            args.bn_qty, qty, side=side, close=args.close
+        )
 
     log_path = ROOT / config["paths"]["logs_dir"] / f"testnet_order_{datetime.now():%Y%m%d_%H%M%S}.json"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +221,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Testnet order testing")
     parser.add_argument("--place", action="store_true", help="Place small testnet orders")
     parser.add_argument("--fund", action="store_true", help="Transfer HL spot USDC to perp margin")
+    parser.add_argument("--side", choices=["BUY", "SELL"], default="BUY", help="Order side (default: BUY)")
+    parser.add_argument("--sell", action="store_true", help="Shortcut for --side SELL")
+    parser.add_argument(
+        "--close",
+        action="store_true",
+        help="Hyperliquid: close existing position (reduce-only) instead of opening a short",
+    )
     parser.add_argument("--bn-qty", type=float, default=0.001, help="Binance test order qty (BTC)")
     parser.add_argument("--hl-qty", type=float, default=0.001, help="Hyperliquid test order qty (BTC)")
     args = parser.parse_args()

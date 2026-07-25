@@ -84,13 +84,24 @@ class HyperliquidOMS:
         return result
 
     async def place_market_order(self, coin: str, side: Side, qty: float) -> dict:
+        """Open/increase a position: BUY = long, SELL = short."""
         self._ensure()
         if self._exchange is None:
             raise RuntimeError("Hyperliquid exchange not configured (no private key)")
         is_buy = side is Side.BUY
         return await asyncio.to_thread(
-            self._exchange.market_open, coin.upper(), is_buy, qty
+            self._exchange.market_open, coin.upper(), is_buy, float(qty)
         )
+
+    async def close_position(self, coin: str, qty: float | None = None) -> dict:
+        """Reduce-only close of an existing perp position (partial if qty set)."""
+        self._ensure()
+        if self._exchange is None:
+            raise RuntimeError("Hyperliquid exchange not configured (no private key)")
+        kwargs: dict = {}
+        if qty is not None:
+            kwargs["sz"] = float(qty)
+        return await asyncio.to_thread(self._exchange.market_close, coin.upper(), **kwargs)
 
     async def fund_perp_from_spot(self, amount: float) -> dict:
         self._ensure()
