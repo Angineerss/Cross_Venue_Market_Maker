@@ -1,0 +1,146 @@
+# ===========================================================================
+# default.yaml  --  공개되는 기본 설정 (GitHub 에 올라간다)
+#
+# 이 파일에는 비밀값을 절대 넣지 않는다. 비밀값은 .env 에만 둔다.
+# 로컬에서 값을 바꾸고 싶으면 configs/local.yaml 에 같은 키만 다시 적는다.
+# 로더가 default.yaml 을 먼저 읽고 local.yaml 을 그 위에 덮어쓴다.
+#
+# 값이 TODO 인 항목은 아직 설계 결정이 끝나지 않은 부분이다.
+# ===========================================================================
+
+project:
+  name: cex-dex-cross-venue-optimal-execution
+  seed: 42
+
+# ---------------------------------------------------------------------------
+# 경로: 기본값은 레포 기준 상대경로. 외부 디스크를 쓰려면 local.yaml 에서 덮어쓴다.
+# ---------------------------------------------------------------------------
+paths:
+  data_raw: data/raw
+  data_interim: data/interim
+  data_processed: data/processed
+  artifacts: artifacts
+  logs: logs
+
+# ---------------------------------------------------------------------------
+# 거래소 / 심볼
+#   두 거래소에 동시에 존재하고 유동성이 깊은 심볼로 시작한다.
+# ---------------------------------------------------------------------------
+venues:
+  cex:
+    name: binance
+    market_type: TODO        # spot | usdm_futures  (매도 전제와 함께 결정)
+    symbol: BTCUSDT
+  dex:
+    name: hyperliquid
+    market_type: perp
+    symbol: BTC
+
+data:
+  # 수집 깊이. L2+trades 로 시작하고, 필요해지면 L3 로 올린다.
+  book_depth_level: TODO     # l2 | l3
+  # 리샘플링 간격. microstructure 라 초 단위 이하부터 본다.
+  bar_interval_ms: TODO
+  start: TODO                # e.g. 2026-01-01
+  end: TODO
+  # CEX-DEX latency mismatch 가 연구 핵심이므로 시계 정렬 방식을 명시한다.
+  # 수집기는 exchange_ts 와 local_recv_ts 를 항상 같이 저장한다.
+  # reference 는 "정렬에 무엇을 쓸지" 선택 스위치일 뿐이며, 저장 정책을 바꾸지 않는다.
+  clock:
+    # exchange_ts   : 거래소가 찍은 시각 (Binance T/E, Hyperliquid time)
+    # local_recv_ts : 내 수집기가 패킷을 받은 시각 (arbitrageur 관점의 도달 순서)
+    # hybrid        : 각 venue 오프셋으로 exchange_ts 를 공통 시간축에 보정
+    reference: exchange_ts    # exchange_ts | local_recv_ts | hybrid
+    max_skew_ms: TODO
+
+# ---------------------------------------------------------------------------
+# Almgren-Chriss (open-loop baseline)
+# ---------------------------------------------------------------------------
+ac:
+  # 총 청산 수량과 집행 구간
+  total_quantity: TODO
+  horizon_seconds: TODO
+  n_slices: TODO
+  # 위험회피계수. 0 이면 TWAP 에 수렴한다.
+  risk_aversion: TODO
+  # permanent impact 는 총량 고정 시 상수이므로 비교에서 제외할 수 있다.
+  include_permanent_impact: false
+  # 파라미터를 데이터에서 추정할지, 고정값을 쓸지
+  calibration:
+    mode: TODO               # fitted | fixed
+  # AC 가 venue 배분까지 담당할지 여부 (열린 결정 A/B)
+  scope: TODO                # speed_only | speed_and_venue
+
+# ---------------------------------------------------------------------------
+# XGBoost (단기 신호)
+# ---------------------------------------------------------------------------
+xgboost:
+  # 열린 결정: state feature 로만 쓸지, 별도 action head 로 쓸지
+  role: TODO                 # state_feature | action_head
+  target: TODO               # next_return | mid_change | adverse_move
+  horizon_steps: TODO
+  params:
+    n_estimators: 400
+    max_depth: 5
+    learning_rate: 0.05
+    subsample: 0.8
+    colsample_bytree: 0.8
+
+# ---------------------------------------------------------------------------
+# RL (closed-loop, PPO)
+# ---------------------------------------------------------------------------
+rl:
+  algo: ppo
+  action:
+    # 1) 이번 스텝 집행 속도, 2) CEX 배분 비율 (DEX = 1 - CEX)
+    execution_speed: {low: 0.0, high: 1.0}
+    cex_ratio: {low: 0.0, high: 1.0}
+    # AC 궤적 대비 상대 편차로 매핑한다 (Relative Deviation Mapping)
+    mapping: relative_deviation
+  reward:
+    # 열린 결정: cost 최소화만 할지, TWAP 대비 상대 보상을 학습 신호로 쓸지
+    mode: TODO               # cost_only | relative_to_twap
+  curriculum:
+    enabled: true
+    # 스테이지별 AC 대비 허용 편차. 좁게 시작해서 넓힌다.
+    stages:
+      - {name: stage1, max_deviation: 0.05, venue_free: false}
+      - {name: stage2, max_deviation: 0.20, venue_free: false}
+      - {name: stage3, max_deviation: 0.40, venue_free: true}
+      - {name: stage4, max_deviation: 1.00, venue_free: true}
+  train:
+    total_timesteps: TODO
+    n_envs: 1
+
+# ---------------------------------------------------------------------------
+# 평가
+# ---------------------------------------------------------------------------
+eval:
+  benchmarks: [twap, ac]
+  metrics: [execution_cost, implementation_shortfall, slippage_bps, residual_variance]
+  # 시계열 누수 방지
+  split: walk_forward
+
+# ---------------------------------------------------------------------------
+# 집행 어댑터
+#   APP_ENV=local 이면 로더가 이 값을 강제로 mock 으로 덮어쓴다.
+#
+# Latency / toxic flow 방어:
+#   - market(즉시체결) 주문은 기본 금지
+#   - Maker 지정가만 허용 (post-only / ALO)
+#   - 의사결정 시점 대비 슬리피지 캡을 넘으면 주문 자체를 내지 않는다
+# ---------------------------------------------------------------------------
+execution:
+  adapter: mock              # mock | testnet | live
+  dry_run: true
+  order_style: maker_limit   # maker_limit 만 허용. market 은 의도적으로 없음
+  post_only: true            # Binance: GTX / Hyperliquid: ALO. 테이커 체결이면 거부
+  # 의사결정 시점 mid(또는 reference_price) 대비 허용 불리한 이동 폭(bps).
+  # 매도라면 가격이 이보다 더 떨어지면 주문 제출을 스킵한다.
+  slippage_cap_bps: 5.0
+  # 호가에 붙일 수동성. 0 이면 best bid(매도)/best ask(매수)에 붙고,
+  # 양수면 한 틱 더 안쪽으로 들어가 Maker 확률을 높인다.
+  maker_offset_ticks: 0
+  # 미체결 시 대기 후 취소. 너무 길면 잔여 리스크, 너무 짧으면 fill rate 하락.
+  time_in_force_ms: TODO
+  cancel_on_cap_breach: true
