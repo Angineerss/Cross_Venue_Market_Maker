@@ -1,4 +1,6 @@
-# CEX-DEX Cross-Venue Optimal Execution Environment
+# Cross_Venue_Market_Maker
+
+CEX-DEX Cross-Venue Optimal Execution Environment.
 
 Block Trade 를 CEX(Binance)와 DEX(Hyperliquid)에 **어떤 속도와 비율로 쪼개서 집행할지**
 결정하는 연구 환경이다. Almgren-Chriss 로 기준 궤적을 잡고(open-loop),
