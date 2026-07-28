@@ -26,7 +26,7 @@ src/
   data/          수집, 스키마 정규화, CEX-DEX 시계 정렬
   features/      microstructure feature
   ac/            Almgren-Chriss 캘리브레이션 및 궤적
-  signals/       XGBoost 단기 예측
+                 (단기 예측기는 두지 않음 — RL 이 feature 에서 직접 학습)
   rl/            env, reward, PPO, curriculum
   evaluation/    TWAP / AC 벤치마크 비교
   execution/     mock / testnet / live 어댑터
@@ -81,7 +81,6 @@ python scripts/demo_maker_guard.py
 - [x] microstructure feature
 - [x] AC 캘리브레이션 및 baseline 궤적
 - [x] TWAP / AC 벤치마크와 cost 측정 (동일 simulator)
-- [x] XGBoost 단기 신호 (walk-forward)
 - [x] RL 환경과 보상 함수 (실현비용 기반, TWAP 상대 보상)
 - [x] PPO + curriculum (stage 1-4), SB3 없으면 CEM fallback
 - [ ] 실데이터 loader 구현 (Binance / Hyperliquid)
@@ -96,7 +95,7 @@ python scripts/run_pipeline.py --quick    # 짧게 (배선 확인)
 python tests/test_ac.py && python tests/test_simulator.py
 ```
 
-`run_pipeline.py` 흐름: 데이터 → feature → AC 캘리브레이션/궤적 → XGBoost 신호
+`run_pipeline.py` 흐름: 데이터 → feature → AC 캘리브레이션/궤적
 → curriculum(stage1-4) RL 학습 → TWAP/AC/RL 을 같은 simulator 로 집행해 비용 비교.
 
 ## 결정된 설계 사항 (구 '미결정')
@@ -105,8 +104,9 @@ python tests/test_ac.py && python tests/test_simulator.py
 
 1. `ac.scope = speed_only` — AC 는 단일 venue 모델이라 venue 배분 closed-form 이 없다.
    AC 는 **집행 속도 궤적만** 잡고, CEX/DEX 배분은 RL 이 담당한다.
-2. `xgboost.role = state_feature` — 예측기(XGBoost)와 집행기(PPO)를 분리한다.
-   별도 action head 는 두 모델의 목표가 충돌하므로 쓰지 않는다.
+2. **단기 예측기(XGBoost) 제외** — 예측을 잘하면 그건 execution 이 아니라 alpha 라
+   목적이 오염되고, 예측기+집행기 두 모델은 설계를 복잡하게 한다. RL 이 microstructure
+   feature 에서 직접 학습한다. (되살리려면 `src/signals` 와 config 블록 복원)
 3. `rl.reward.mode = relative_to_twap` — 보상은 simulator 의 **실현** 비용을
    TWAP 과 비교한 개선분. AC 이론 비용을 보상으로 쓰면 RL 은 AC 를 재현할 뿐이다.
 4. 시장 유형 = **perp/perp** (`venues.cex.market_type = usdm_futures`). Hyperliquid 가

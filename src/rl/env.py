@@ -5,7 +5,9 @@
   2) CEX vs DEX 배분 (venue routing ratio)
 를 정한다. 실현 비용은 simulator 가 만들고, 보상은 TWAP 대비 개선분이다.
 
-state 에는 microstructure feature 와 XGBoost 단기 신호가 들어간다.
+state 는 microstructure feature 로만 구성한다. (별도 예측기(XGBoost)는 두지 않는다.
+예측을 잘하면 그건 execution 이 아니라 alpha 라 목적이 오염되고, RL 이 raw
+microstructure 에서 직접 학습하는 편이 설계가 단순하다는 결정.)
 """
 
 from __future__ import annotations
@@ -41,7 +43,6 @@ _OBS_KEYS = [
     "cex_bid_depth_share",
     "rv_cex_bps",
     "rv_dex_bps",
-    "xgb_signal",
 ]
 OBS_DIM = len(_OBS_KEYS)
 
@@ -57,7 +58,7 @@ class EnvConfig:
 
 
 class CrossVenueExecutionEnv(gym.Env if _HAS_GYM else object):  # type: ignore
-    """gymnasium.Env. market/feature/signal 시계열 위에서 에피소드를 굴린다."""
+    """gymnasium.Env. market/feature 시계열 위에서 에피소드를 굴린다."""
 
     metadata = {"render_modes": []}
 
@@ -65,7 +66,6 @@ class CrossVenueExecutionEnv(gym.Env if _HAS_GYM else object):  # type: ignore
         self,
         market: pd.DataFrame,
         features: pd.DataFrame,
-        signal: np.ndarray,
         cfg: EnvConfig,
         seed: int | None = None,
     ):
@@ -74,7 +74,6 @@ class CrossVenueExecutionEnv(gym.Env if _HAS_GYM else object):  # type: ignore
         super().__init__()
         self.market = market.reset_index(drop=True)
         self.features = features.reset_index(drop=True)
-        self.signal = np.asarray(signal, dtype=float)
         self.cfg = cfg
         self._rng = np.random.default_rng(seed)
 
@@ -123,7 +122,6 @@ class CrossVenueExecutionEnv(gym.Env if _HAS_GYM else object):  # type: ignore
             "cex_bid_depth_share": f.get("cex_bid_depth_share", 0.5),
             "rv_cex_bps": f.get("rv_cex_bps", 0.0),
             "rv_dex_bps": f.get("rv_dex_bps", 0.0),
-            "xgb_signal": float(self.signal[idx]) if idx < len(self.signal) else 0.0,
         }
         return np.array([vals[k] for k in _OBS_KEYS], dtype=np.float32)
 

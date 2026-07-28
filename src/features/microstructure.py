@@ -1,6 +1,6 @@
 """Microstructure feature.
 
-CANONICAL_COLUMNS 프레임을 받아 RL state 와 XGBoost 입력으로 쓸 feature 를 만든다.
+CANONICAL_COLUMNS 프레임을 받아 RL state 로 쓸 feature 를 만든다.
 모든 feature 는 '해당 시점까지'만 사용한다 (미래 참조 금지 = 누수 방지).
 
 핵심 feature 군:

@@ -76,20 +76,11 @@ ac:
   scope: speed_only          # speed_only | speed_and_venue
 
 # ---------------------------------------------------------------------------
-# XGBoost (단기 신호)
+# 단기 예측기(XGBoost): 설계에서 제외함.
+#   판단: 예측을 잘하면 그건 execution 이 아니라 alpha 라 목적이 오염된다. 또한
+#   예측기+집행기 두 모델을 두면 설계가 복잡해진다. RL 이 microstructure feature 에서
+#   직접 학습하는 편이 단순하고 목적이 명확하다. (되살리려면 이 블록과 src/signals 복원)
 # ---------------------------------------------------------------------------
-xgboost:
-  # 결정: state_feature. 예측기와 집행기를 분리한다. 별도 action head 는 두 모델이
-  # 서로 다른 목표로 충돌하므로 피한다. XGBoost 출력은 RL state 의 한 차원일 뿐.
-  role: state_feature        # state_feature | action_head
-  target: next_return        # next_return | mid_change | adverse_move
-  horizon_steps: 5
-  params:
-    n_estimators: 400
-    max_depth: 5
-    learning_rate: 0.05
-    subsample: 0.8
-    colsample_bytree: 0.8
 
 # ---------------------------------------------------------------------------
 # RL (closed-loop, PPO)
