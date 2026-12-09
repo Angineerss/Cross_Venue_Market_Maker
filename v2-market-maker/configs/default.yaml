@@ -19,30 +19,42 @@ paths:
   data_raw: data/raw
   data_interim: data/interim
   data_processed: data/processed
+  # 과거 archive 루트. 머신마다 다르면 local.yaml 에서 절대경로로 덮어쓴다.
+  data_historical: data/external/historical
   artifacts: artifacts
   logs: logs
 
 # ---------------------------------------------------------------------------
 # 거래소 / 심볼
-#   두 거래소에 동시에 존재하고 유동성이 깊은 심볼로 시작한다.
+#   BTC 한 쌍으로 고정. CEX 는 HL perp 와 맞추기 위해 USDT-M 선물.
 # ---------------------------------------------------------------------------
 venues:
   cex:
     name: binance
-    market_type: TODO        # spot | usdm_futures  (매도 전제와 함께 결정)
+    market_type: usdm_futures   # spot | usdm_futures
     symbol: BTCUSDT
   dex:
     name: hyperliquid
     market_type: perp
     symbol: BTC
 
+# ---------------------------------------------------------------------------
+# 매매 전제: 청산(매도)만. 매수 대칭 모델은 나중에.
+# ---------------------------------------------------------------------------
+trade:
+  mode: liquidate_only          # liquidate_only | two_sided
+  side: sell                    # liquidate_only 에서는 sell 고정
+
 data:
-  # 수집 깊이. L2+trades 로 시작하고, 필요해지면 L3 로 올린다.
-  book_depth_level: TODO     # l2 | l3
+  # historical: 기존 archive (BN aggTrades + HL L2). live_record: 상시 녹화.
+  source: historical            # historical | live_record
+  # 수집 깊이. historical 경로는 HL L2 + BN trades. 필요해지면 L3 로 올린다.
+  book_depth_level: l2          # l2 | l3
   # 리샘플링 간격. microstructure 라 초 단위 이하부터 본다.
-  bar_interval_ms: TODO
-  start: TODO                # e.g. 2026-01-01
-  end: TODO
+  bar_interval_ms: 1000
+  # 보유 중인 옛 데이터 구간 (UTC 일자). 늘리면 local.yaml 또는 여기만 수정.
+  start: "2025-03-01"
+  end: "2025-03-01"
   # CEX-DEX latency mismatch 가 연구 핵심이므로 시계 정렬 방식을 명시한다.
   # 수집기는 exchange_ts 와 local_recv_ts 를 항상 같이 저장한다.
   # reference 는 "정렬에 무엇을 쓸지" 선택 스위치일 뿐이며, 저장 정책을 바꾸지 않는다.
@@ -50,8 +62,8 @@ data:
     # exchange_ts   : 거래소가 찍은 시각 (Binance T/E, Hyperliquid time)
     # local_recv_ts : 내 수집기가 패킷을 받은 시각 (arbitrageur 관점의 도달 순서)
     # hybrid        : 각 venue 오프셋으로 exchange_ts 를 공통 시간축에 보정
-    reference: exchange_ts    # exchange_ts | local_recv_ts | hybrid
-    max_skew_ms: TODO
+    reference: hybrid    # exchange_ts | local_recv_ts | hybrid
+    max_skew_ms: 500
 
 # ---------------------------------------------------------------------------
 # Almgren-Chriss (open-loop baseline)
@@ -133,6 +145,7 @@ eval:
 execution:
   adapter: mock              # mock | testnet | live
   dry_run: true
+  # trade.mode=liquidate_only 이므로 매도 Maker 만 가정한다.
   order_style: maker_limit   # maker_limit 만 허용. market 은 의도적으로 없음
   post_only: true            # Binance: GTX / Hyperliquid: ALO. 테이커 체결이면 거부
   # 의사결정 시점 mid(또는 reference_price) 대비 허용 불리한 이동 폭(bps).
