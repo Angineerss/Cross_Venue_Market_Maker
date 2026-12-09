@@ -19,30 +19,44 @@ paths:
   data_raw: data/raw
   data_interim: data/interim
   data_processed: data/processed
+  # 과거 archive 루트. 머신마다 다르면 local.yaml 에서 절대경로로 덮어쓴다.
+  data_historical: data/external/historical
   artifacts: artifacts
   logs: logs
 
 # ---------------------------------------------------------------------------
 # 거래소 / 심볼
-#   두 거래소에 동시에 존재하고 유동성이 깊은 심볼로 시작한다.
+#   BTC 한 쌍으로 고정. CEX 는 HL perp 와 맞추기 위해 USDT-M 선물.
 # ---------------------------------------------------------------------------
 venues:
   cex:
     name: binance
-    market_type: TODO        # spot | usdm_futures  (매도 전제와 함께 결정)
+    # 결정: usdm_futures. Hyperliquid 가 perp 이므로 CEX 도 perp 로 맞춘다.
+    # spot vs perp 를 섞으면 같은 exposure 가 아니게 되고(basis/funding) 비교가 오염된다.
+    market_type: usdm_futures  # spot | usdm_futures
     symbol: BTCUSDT
   dex:
     name: hyperliquid
     market_type: perp
     symbol: BTC
 
+# ---------------------------------------------------------------------------
+# 매매 전제: 청산(매도)만. 매수 대칭 모델은 나중에.
+# ---------------------------------------------------------------------------
+trade:
+  mode: liquidate_only          # liquidate_only | two_sided
+  side: sell                    # liquidate_only 에서는 sell 고정
+
 data:
-  # 수집 깊이. L2+trades 로 시작하고, 필요해지면 L3 로 올린다.
-  book_depth_level: TODO     # l2 | l3
+  # historical: 기존 archive (BN aggTrades + HL L2). live_record: 상시 녹화.
+  source: historical            # historical | live_record
+  # 수집 깊이. historical 경로는 HL L2 + BN trades. 필요해지면 L3 로 올린다.
+  book_depth_level: l2          # l2 | l3
   # 리샘플링 간격. microstructure 라 초 단위 이하부터 본다.
-  bar_interval_ms: TODO
-  start: TODO                # e.g. 2026-01-01
-  end: TODO
+  bar_interval_ms: 1000
+  # 보유 중인 옛 데이터 구간 (UTC 일자). 늘리면 local.yaml 또는 여기만 수정.
+  start: "2025-03-01"
+  end: "2025-03-01"
   # CEX-DEX latency mismatch 가 연구 핵심이므로 시계 정렬 방식을 명시한다.
   # 수집기는 exchange_ts 와 local_recv_ts 를 항상 같이 저장한다.
   # reference 는 "정렬에 무엇을 쓸지" 선택 스위치일 뿐이며, 저장 정책을 바꾸지 않는다.
@@ -50,41 +64,35 @@ data:
     # exchange_ts   : 거래소가 찍은 시각 (Binance T/E, Hyperliquid time)
     # local_recv_ts : 내 수집기가 패킷을 받은 시각 (arbitrageur 관점의 도달 순서)
     # hybrid        : 각 venue 오프셋으로 exchange_ts 를 공통 시간축에 보정
-    reference: exchange_ts    # exchange_ts | local_recv_ts | hybrid
-    max_skew_ms: TODO
+    reference: hybrid         # exchange_ts | local_recv_ts | hybrid
+    max_skew_ms: 500          # 이보다 시계 어긋나면 해당 구간 폐기
 
 # ---------------------------------------------------------------------------
 # Almgren-Chriss (open-loop baseline)
 # ---------------------------------------------------------------------------
 ac:
-  # 총 청산 수량과 집행 구간
-  total_quantity: TODO
-  horizon_seconds: TODO
-  n_slices: TODO
-  # 위험회피계수. 0 이면 TWAP 에 수렴한다.
-  risk_aversion: TODO
-  # permanent impact 는 총량 고정 시 상수이므로 비교에서 제외할 수 있다.
+  # 총 청산 수량과 집행 구간 (연구 기본값. 실험 시 configs/local.yaml 로 덮어쓴다)
+  total_quantity: 20.0
+  horizon_seconds: 60.0
+  n_slices: 12
+  # 위험회피계수. 0 이면 TWAP 에 수렴한다. (합성 스케일 기준값)
+  risk_aversion: 5.0e-8
+  # permanent impact 는 총량 고정 + '선형' impact 일 때만 상수라 제외 가능하다.
+  # simulator 는 비선형이므로 거기서는 permanent 를 반드시 포함한다(개념 분리).
   include_permanent_impact: false
   # 파라미터를 데이터에서 추정할지, 고정값을 쓸지
   calibration:
-    mode: TODO               # fitted | fixed
-  # AC 가 venue 배분까지 담당할지 여부 (열린 결정 A/B)
-  scope: TODO                # speed_only | speed_and_venue
+    mode: fitted             # fitted | fixed
+  # 결정: speed_only. AC 는 단일 venue 모델이라 venue 배분 closed-form 이 없다.
+  # 집행 속도 궤적만 AC 가 잡고, venue 배분(CEX/DEX)은 RL 이 담당한다.
+  scope: speed_only          # speed_only | speed_and_venue
 
 # ---------------------------------------------------------------------------
-# XGBoost (단기 신호)
+# 단기 예측기(XGBoost): 설계에서 제외함.
+#   판단: 예측을 잘하면 그건 execution 이 아니라 alpha 라 목적이 오염된다. 또한
+#   예측기+집행기 두 모델을 두면 설계가 복잡해진다. RL 이 microstructure feature 에서
+#   직접 학습하는 편이 단순하고 목적이 명확하다. (되살리려면 이 블록과 src/signals 복원)
 # ---------------------------------------------------------------------------
-xgboost:
-  # 열린 결정: state feature 로만 쓸지, 별도 action head 로 쓸지
-  role: TODO                 # state_feature | action_head
-  target: TODO               # next_return | mid_change | adverse_move
-  horizon_steps: TODO
-  params:
-    n_estimators: 400
-    max_depth: 5
-    learning_rate: 0.05
-    subsample: 0.8
-    colsample_bytree: 0.8
 
 # ---------------------------------------------------------------------------
 # RL (closed-loop, PPO)
@@ -98,8 +106,9 @@ rl:
     # AC 궤적 대비 상대 편차로 매핑한다 (Relative Deviation Mapping)
     mapping: relative_deviation
   reward:
-    # 열린 결정: cost 최소화만 할지, TWAP 대비 상대 보상을 학습 신호로 쓸지
-    mode: TODO               # cost_only | relative_to_twap
+    # 결정: relative_to_twap. 보상은 simulator 의 '실현' 비용을 TWAP 과 비교한 개선분.
+    # AC 이론 비용을 보상으로 쓰면 RL 은 AC 를 재현할 뿐 이길 수 없다(순환논리).
+    mode: relative_to_twap   # cost_only | relative_to_twap
   curriculum:
     enabled: true
     # 스테이지별 AC 대비 허용 편차. 좁게 시작해서 넓힌다.
@@ -109,7 +118,7 @@ rl:
       - {name: stage3, max_deviation: 0.40, venue_free: true}
       - {name: stage4, max_deviation: 1.00, venue_free: true}
   train:
-    total_timesteps: TODO
+    total_timesteps: 20000
     n_envs: 1
 
 # ---------------------------------------------------------------------------
@@ -133,6 +142,7 @@ eval:
 execution:
   adapter: mock              # mock | testnet | live
   dry_run: true
+  # trade.mode=liquidate_only 이므로 매도 Maker 만 가정한다.
   order_style: maker_limit   # maker_limit 만 허용. market 은 의도적으로 없음
   post_only: true            # Binance: GTX / Hyperliquid: ALO. 테이커 체결이면 거부
   # 의사결정 시점 mid(또는 reference_price) 대비 허용 불리한 이동 폭(bps).
@@ -142,5 +152,5 @@ execution:
   # 양수면 한 틱 더 안쪽으로 들어가 Maker 확률을 높인다.
   maker_offset_ticks: 0
   # 미체결 시 대기 후 취소. 너무 길면 잔여 리스크, 너무 짧으면 fill rate 하락.
-  time_in_force_ms: TODO
+  time_in_force_ms: 3000
   cancel_on_cap_breach: true

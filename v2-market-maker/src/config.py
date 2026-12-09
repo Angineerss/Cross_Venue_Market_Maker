@@ -86,10 +86,13 @@ def load_config(local_name: str = "local.yaml") -> dict:
         config["execution"]["adapter"] = "mock"
         config["execution"]["dry_run"] = True
 
-    # 상대경로를 레포 루트 기준 절대경로로 바꿔 둔다.
+    # 상대경로는 레포 루트 기준 절대경로로, 이미 절대경로면 그대로 resolve 한다.
     # 노트북과 스크립트가 같은 파일을 가리키게 하려는 목적이다.
     for key, value in config.get("paths", {}).items():
-        config["paths"][key] = str((root / value).resolve())
+        path = Path(value)
+        config["paths"][key] = str(
+            path.resolve() if path.is_absolute() else (root / path).resolve()
+        )
 
     return config
 
