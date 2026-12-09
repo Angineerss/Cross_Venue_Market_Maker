@@ -26,7 +26,7 @@ src/
   data/          수집, 스키마 정규화, CEX-DEX 시계 정렬
   features/      microstructure feature
   ac/            Almgren-Chriss 캘리브레이션 및 궤적
-  signals/       XGBoost 단기 예측
+                 (단기 예측기는 두지 않음 — RL 이 feature 에서 직접 학습)
   rl/            env, reward, PPO, curriculum
   evaluation/    TWAP / AC 벤치마크 비교
   execution/     mock / testnet / live 어댑터
@@ -77,25 +77,55 @@ python scripts/demo_maker_guard.py
 
 - [x] 레포 / 설정 / 비밀값 분리
 - [x] 집행 Guard: Maker 지정가 + 슬리피지 캡 (mock)
-- [ ] 데이터 레이어 (수집, 정규화, 시계 정렬)
-- [ ] microstructure feature
-- [ ] AC 캘리브레이션 및 baseline 궤적
-- [ ] TWAP 벤치마크와 cost 측정
-- [ ] XGBoost 단기 신호
-- [ ] RL 환경과 보상 함수
-- [ ] PPO + curriculum (stage 1-4)
+- [x] 데이터 레이어 (합성 생성기 + 실거래소 loader 인터페이스, 정규화 스키마)
+- [x] microstructure feature
+- [x] AC 캘리브레이션 및 baseline 궤적
+- [x] TWAP / AC 벤치마크와 cost 측정 (동일 simulator)
+- [x] RL 환경과 보상 함수 (실현비용 기반, TWAP 상대 보상)
+- [x] PPO + curriculum (stage 1-4), SB3 없으면 CEM fallback
+- [ ] 실데이터 loader 구현 (Binance / Hyperliquid)
 - [ ] testnet 집행
 
-## 미결정 사항
+## 파이프라인 실행
 
-`configs/default.yaml` 에서 값이 `TODO` 인 항목은 아직 결정되지 않았다.
-임의 기본값으로 채우지 않고, 읽으려 하면 `config.require()` 가 예외를 던진다.
-검토가 끝난 값과 그렇지 않은 값을 결과에서 구분하기 위한 장치다.
+```bash
+pip install -r requirements.txt
+python scripts/run_pipeline.py            # 합성 데이터로 end-to-end
+python scripts/run_pipeline.py --quick    # 짧게 (배선 확인)
+python tests/test_ac.py && python tests/test_simulator.py
+```
 
-주요 미결정 항목:
+`run_pipeline.py` 흐름: 데이터 → feature → AC 캘리브레이션/궤적
+→ curriculum(stage1-4) RL 학습 → TWAP/AC/RL 을 같은 simulator 로 집행해 비용 비교.
 
-1. AC 의 범위 — 총 집행 속도만 담당할지, venue 배분까지 포함할지 (`ac.scope`)
-2. XGBoost 의 역할 — RL state feature 로 쓸지, 별도 action head 로 쓸지 (`xgboost.role`)
-3. 보상 설계 — cost 최소화만 할지, TWAP 대비 상대 보상을 학습 신호로 쓸지 (`rl.reward.mode`)
-4. 데이터 범위 — 심볼 수, 기간, L2 만 쓸지 L3 까지 갈지, 현물 / 선물
-5. 매도 전제 — liquidate-only 로 갈지, 매수까지 대칭으로 다룰지
+## 결정된 설계 사항 (구 '미결정')
+
+검토를 거쳐 아래처럼 확정했다. 근거는 각 config 주석에 있다.
+
+1. `ac.scope = speed_only` — AC 는 단일 venue 모델이라 venue 배분 closed-form 이 없다.
+   AC 는 **집행 속도 궤적만** 잡고, CEX/DEX 배분은 RL 이 담당한다.
+2. **단기 예측기(XGBoost) 제외** — 예측을 잘하면 그건 execution 이 아니라 alpha 라
+   목적이 오염되고, 예측기+집행기 두 모델은 설계를 복잡하게 한다. RL 이 microstructure
+   feature 에서 직접 학습한다. (되살리려면 `src/signals` 와 config 블록 복원)
+3. `rl.reward.mode = relative_to_twap` — 보상은 simulator 의 **실현** 비용을
+   TWAP 과 비교한 개선분. AC 이론 비용을 보상으로 쓰면 RL 은 AC 를 재현할 뿐이다.
+4. 시장 유형 = **perp/perp** (`venues.cex.market_type = usdm_futures`). Hyperliquid 가
+   perp 이므로 CEX 도 perp 로 맞춘다. spot vs perp 를 섞으면 같은 exposure 가 아니다.
+5. 데이터 = L2 + trades, 1s 리샘플. 우선 **liquidate-only(매도)** 로 시작.
+
+## ⚠ 한계와 검증 (반드시 읽을 것)
+
+이 프로젝트의 가장 큰 과학적 위험은 **backtest 반사실(counterfactual) 문제**다.
+
+- 과거 L2/L3 데이터에는 **내 주문에 대한 시장의 반응이 들어있지 않다.** 이 연구의
+  핵심 가설(“CEX 체결 → Hyperliquid cancel-우선 → DEX 유동성 증발/toxic flow”)은
+  본질적으로 **반응형** 현상이라, 데이터를 그대로 재생하는 단순 백테스트로는 절대
+  포착되지 않는다. 그런 백테스트는 adverse selection 을 과소평가하고 fill rate 를
+  과대평가해, 백테스트에서 훌륭하지만 실집행에서 죽는 정책을 학습시킨다.
+- 따라서 `src/rl/simulator.py` 는 반응을 **명시적으로 심어 넣은 축약 모델**이다.
+  `ImpactParams` 의 계수(k_temp, adverse_gamma, adverse_price …)는 **testnet/실측으로
+  캘리브레이션하기 전에는 절대 수치를 신뢰하지 않는다.** simulator 는 정책 간
+  **상대 비교**용이지 실집행비용 예측용이 아니다.
+- 최종 검증은 **testnet A/B 집행**으로만 한다: 같은 블록을 TWAP vs RL 로 번갈아
+  집행하고 실현 슬리피지를 비교한다. mainnet 대비 testnet 유동성이 다르다는 점도
+  감안한다(플러밍 검증용이지 성과 검증용이 아님).
